@@ -31,3 +31,22 @@ source venv/bin/activate
 ```bash
 pip install -r requirements.txt
 ```
+**4. Add your API Key:**
+Create a file named `.env` in the root directory (this file is ignored by git for security) and add your API key:
+```env
+GEMINI_API_KEY=your_actual_api_key_here
+```
+**5. Start the Application:**
+```bash
+streamlit run app.py
+```
+## 🐙 How to Push Updates to GitHub
+If you make modifications to the code, you can save and push your changes to GitHub using these commands:
+```bash
+# Add all new changes (the .gitignore ensures your .env API key is kept safe)
+git add .
+# Commit the changes with a message
+git commit -m "Update: Added new features"
+# Push to your main branch
+git push origin main
+```
