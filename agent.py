@@ -1,82 +1,26 @@
-import os
-import subprocess
-import pandas as pd
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
+from tools.web_search import search_web_tool, search_web
+from tools.document_reader import read_document_tool, read_document
+from tools.report_generator import generate_pdf_report_tool, generate_pdf_report
+from tools.code_executor import write_tool, execute_tool, write_python_script, execute_script
+from tools.data_previewer import preview_tool, preview_data_file
 
 load_dotenv()
 
 client = genai.Client()
 
-def preview_data_file(filepath: str) -> str:
-    """Reads the first 5 rows and column names of a CSV file to understand its structure."""
-    try:
-        df = pd.read_csv(filepath)
-        summary = f"Columns: {list(df.columns)}\n\nFirst 5 rows:\n{df.head().to_string()}"
-        return summary
-    except Exception as e:
-        return f"Error reading file: {str(e)}"
+agent_tools = [types.Tool(function_declarations=[
+    preview_tool, 
+    write_tool, 
+    execute_tool,
+    search_web_tool,
+    read_document_tool,
+    generate_pdf_report_tool
+])]
 
-def write_python_script(code: str, filepath: str) -> str:
-    """Writes the generated python code to the specified filepath."""
-    try:
-        os.makedirs(os.path.dirname(filepath), exist_ok=True)
-        with open(filepath, "w") as f:
-            f.write(code)
-        return f"Script saved to {filepath} successfully."
-    except Exception as e:
-        return f"Error saving script: {str(e)}"
-
-def execute_script(filepath: str) -> str:
-    """Executes the python script and returns the standard output and standard error."""
-    try:
-        result = subprocess.run(["python", filepath], capture_output=True, text=True, timeout=30)
-        output = f"STDOUT:\n{result.stdout}\n\nSTDERR:\n{result.stderr}"
-        return output
-    except Exception as e:
-        return f"Execution error: {str(e)}"
-
-preview_tool = types.FunctionDeclaration(
-    name="preview_data_file",
-    description="Reads the first 5 rows and column names of a CSV file.",
-    parameters=types.Schema(
-        type=types.Type.OBJECT,
-        properties={
-            "filepath": types.Schema(type=types.Type.STRING, description="The path to the CSV file.")
-        },
-        required=["filepath"]
-    )
-)
-
-write_tool = types.FunctionDeclaration(
-    name="write_python_script",
-    description="Writes the generated python code to the specified filepath. Use this to create analysis scripts.",
-    parameters=types.Schema(
-        type=types.Type.OBJECT,
-        properties={
-            "code": types.Schema(type=types.Type.STRING, description="The complete Python code string."),
-            "filepath": types.Schema(type=types.Type.STRING, description="The file path to save the script (e.g. workspace/my_data/script.py).")
-        },
-        required=["code", "filepath"]
-    )
-)
-
-execute_tool = types.FunctionDeclaration(
-    name="execute_script",
-    description="Executes the python script saved at the filepath and returns the output.",
-    parameters=types.Schema(
-        type=types.Type.OBJECT,
-        properties={
-            "filepath": types.Schema(type=types.Type.STRING, description="The path to the script to execute.")
-        },
-        required=["filepath"]
-    )
-)
-
-agent_tools = [types.Tool(function_declarations=[preview_tool, write_tool, execute_tool])]
-
-def get_agent_response(prompt: str, workspace_dir: str, chat=None):
+def get_agent_response(prompt: str, workspace_dir: str, file_paths: list, chat=None):
     """Initializes the chat and sends a message, handling tool calls."""
     if chat is None:
         chat = client.chats.create(
@@ -87,7 +31,43 @@ def get_agent_response(prompt: str, workspace_dir: str, chat=None):
             )
         )
         
-    full_prompt = f"You are a Data Processing Agent. Your goal is to analyze data, write python scripts to generate charts, and execute those scripts.\nIMPORTANT: Save ALL your scripts and ANY generated chart images (like .png) exclusively inside this directory: '{workspace_dir}'.\n\nUser Request: {prompt}"
+    files_context = "\n".join([f"- {fp}" for fp in file_paths])
     
-    response = chat.send_message(full_prompt)
-    return response, chat
+    full_prompt = f"""You are an advanced Data Processing & Analysis Agent.
+Your workspace directory is: '{workspace_dir}'
+
+Currently uploaded files in your workspace:
+{files_context if files_context else "- None"}
+
+Capabilities:
+1. Preview CSV files.
+2. Read text from PDFs and TXTs.
+3. Search the web for live data or context.
+4. Write and execute Python scripts to analyze data.
+5. Generate interactive charts using Plotly. IMPORTANT: Save Plotly charts as interactive HTML files (.html) in your workspace using `fig.write_html('workspace/.../chart.html')`. Do NOT use `.show()`.
+6. Compile final findings into formal PDF reports.
+
+Always save any output files (scripts, HTML charts, PDFs) EXCLUSIVELY inside your workspace directory.
+
+User Request: {prompt}"""
+    
+    import time
+    for i in range(3):
+        try:
+            response = chat.send_message(full_prompt)
+            return response, chat
+        except Exception as e:
+            if "429" in str(e) and i < 2:
+                time.sleep(30)
+            else:
+                raise e
+
+# Export the functions so app.py can call them
+tool_functions = {
+    "preview_data_file": preview_data_file,
+    "write_python_script": write_python_script,
+    "execute_script": execute_script,
+    "search_web": search_web,
+    "read_document": read_document,
+    "generate_pdf_report": generate_pdf_report
+}

@@ -1,15 +1,16 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import os
 import glob
 import json
 from google import genai
 from google.genai import types
-from agent import get_agent_response, preview_data_file, write_python_script, execute_script
+from agent import get_agent_response, tool_functions
 
-st.set_page_config(page_title="Data Processing Agent", layout="wide")
+st.set_page_config(page_title="Advanced Data Agent", layout="wide")
 
-st.title("📊 Data Processing Agent")
-st.markdown("Upload a CSV file and ask the agent to analyze it or create charts.")
+st.title("📊 Advanced Data Agent")
+st.markdown("Upload multiple files (CSV, PDF, TXT) and ask the agent to analyze, search the web, and generate interactive reports.")
 
 # Sidebar for config and file upload
 with st.sidebar:
@@ -24,28 +25,34 @@ with st.sidebar:
     existing_workspaces = [d for d in os.listdir("workspace") if os.path.isdir(os.path.join("workspace", d))]
     
     selected_workspace = st.selectbox("Resume a session", ["-- Select --"] + existing_workspaces)
-    uploaded_file = st.file_uploader("Or upload a new data file (CSV)", type=["csv"])
+    uploaded_files = st.file_uploader("Or upload new files", type=["csv", "pdf", "txt", "md"], accept_multiple_files=True)
     
     active_workspace = None
-    if uploaded_file:
-        # Create a unique folder for this file's workspace
-        folder_name = uploaded_file.name.replace(".", "_")
+    if uploaded_files:
+        # Create a unique folder for this session
+        import time
+        folder_name = f"session_{int(time.time())}"
         active_workspace = os.path.join("workspace", folder_name)
         os.makedirs(active_workspace, exist_ok=True)
         
-        file_path = os.path.join(active_workspace, uploaded_file.name)
-        with open(file_path, "wb") as f:
-            f.write(uploaded_file.getbuffer())
-        
-        st.success(f"File loaded into {active_workspace}")
-        st.session_state['current_file'] = file_path
+        saved_file_paths = []
+        for uf in uploaded_files:
+            file_path = os.path.join(active_workspace, uf.name)
+            with open(file_path, "wb") as f:
+                f.write(uf.getbuffer())
+            saved_file_paths.append(file_path)
+            
+        st.success(f"{len(uploaded_files)} files loaded into {active_workspace}")
+        st.session_state['current_files'] = saved_file_paths
         st.session_state['session_workspace'] = active_workspace
     elif selected_workspace != "-- Select --":
         active_workspace = os.path.join("workspace", selected_workspace)
         st.session_state['session_workspace'] = active_workspace
-        csvs = glob.glob(os.path.join(active_workspace, "*.csv"))
-        if csvs:
-            st.session_state['current_file'] = csvs[0]
+        # Grab all known data files in the workspace
+        all_files = []
+        for ext in ["*.csv", "*.pdf", "*.txt", "*.md"]:
+            all_files.extend(glob.glob(os.path.join(active_workspace, ext)))
+        st.session_state['current_files'] = all_files
 
 # Initialize chat history and load saved session if workspace changed
 if "messages" not in st.session_state:
@@ -66,49 +73,48 @@ if active_workspace:
         else:
             st.session_state.messages = []
 
-
 # Function to save conversation to disk
 def save_conversation(workspace_dir):
     convo_path = os.path.join(workspace_dir, "conversation_log.json")
     with open(convo_path, "w") as f:
         json.dump(st.session_state.messages, f, indent=2)
 
-# Initialize known images from history
-if 'known_images' not in st.session_state:
-    st.session_state.known_images = set()
+# Initialize known outputs from history
+if 'known_outputs' not in st.session_state:
+    st.session_state.known_outputs = set()
     for msg in st.session_state.messages:
-        if "image" in msg:
-            st.session_state.known_images.add(msg["image"])
+        if "image" in msg: st.session_state.known_outputs.add(msg["image"])
+        if "html" in msg: st.session_state.known_outputs.add(msg["html"])
+        if "pdf" in msg: st.session_state.known_outputs.add(msg["pdf"])
 
 # Display chat messages from history on app rerun
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         if "content" in message and message["content"]:
             st.markdown(message["content"])
-        if "image" in message:
-            # Check if file still exists
-            if os.path.exists(message["image"]):
-                st.image(message["image"], caption=os.path.basename(message["image"]))
+        if "image" in message and os.path.exists(message["image"]):
+            st.image(message["image"], caption=os.path.basename(message["image"]))
+        if "html" in message and os.path.exists(message["html"]):
+            with open(message["html"], "r", encoding="utf-8") as f:
+                components.html(f.read(), height=500, scrolling=True)
+        if "pdf" in message and os.path.exists(message["pdf"]):
+            st.success(f"📄 Report Generated: {os.path.basename(message['pdf'])}")
 
 # React to user input
-if prompt := st.chat_input("E.g., Analyze the dataset and plot a bar chart of sales"):
-    # Display user message in chat message container
+if prompt := st.chat_input("Ask the agent to read PDFs, analyze CSVs, or search the web..."):
     st.chat_message("user").markdown(prompt)
-    # Add user message to chat history
     st.session_state.messages.append({"role": "user", "content": prompt})
 
-    if 'current_file' not in st.session_state:
-        st.error("Please upload a CSV file first!")
+    if 'current_files' not in st.session_state or not st.session_state['current_files']:
+        st.error("Please upload files first or select a session!")
     else:
-        file_path = st.session_state['current_file']
+        file_paths = st.session_state['current_files']
         session_workspace = st.session_state['session_workspace']
-        
-        full_prompt = f"The user uploaded a file at '{file_path}'.\nUser Request: {prompt}"
         
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
                 try:
-                    response, chat = get_agent_response(full_prompt, session_workspace, st.session_state.chat_session)
+                    response, chat = get_agent_response(prompt, session_workspace, file_paths, st.session_state.chat_session)
                     st.session_state.chat_session = chat
                     
                     # Process tool calls manually
@@ -117,31 +123,41 @@ if prompt := st.chat_input("E.g., Analyze the dataset and plot a bar chart of sa
                             name = tool_call.name
                             args = dict(tool_call.args)
                             
-                            # Hide the code, just show what it's doing
-                            if name == "write_python_script":
-                                st.info("Agent is writing the analysis script...")
-                            elif name == "execute_script":
-                                st.info("Agent is running the script...")
-                            elif name == "preview_data_file":
-                                st.info("Agent is previewing the data file...")
+                            # UI Status Mapping
+                            tool_msg = {
+                                "write_python_script": "Agent is writing a Python script...",
+                                "execute_script": "Agent is executing code...",
+                                "preview_data_file": "Agent is previewing CSV data...",
+                                "search_web": f"Agent is searching the web for: {args.get('query', '')}...",
+                                "read_document": "Agent is reading a document...",
+                                "generate_pdf_report": "Agent is compiling a PDF report..."
+                            }.get(name, f"Agent is calling {name}...")
                             
-                            # Execute the tool
-                            if name == "preview_data_file":
-                                result = preview_data_file(**args)
-                            elif name == "write_python_script":
-                                result = write_python_script(**args)
-                            elif name == "execute_script":
-                                result = execute_script(**args)
+                            st.info(tool_msg)
+                            
+                            # Execute the tool dynamically
+                            if name in tool_functions:
+                                result = tool_functions[name](**args)
                             else:
                                 result = f"Unknown tool {name}"
                                 
-                            # Send tool result back to model
-                            response = chat.send_message(
-                                types.Part.from_function_response(
-                                    name=name,
-                                    response={"result": result}
-                                )
-                            )
+                            # Send tool result back to model with rate-limit handling
+                            import time
+                            for retry in range(3):
+                                try:
+                                    response = chat.send_message(
+                                        types.Part.from_function_response(
+                                            name=name,
+                                            response={"result": result}
+                                        )
+                                    )
+                                    break
+                                except Exception as e:
+                                    if "429" in str(e) and retry < 2:
+                                        st.warning("Google Free Tier limit (15 requests/min) reached. Pausing for 30 seconds to recover...")
+                                        time.sleep(30)
+                                    else:
+                                        raise e
                     
                     # Final text response
                     text_response = response.text
@@ -149,13 +165,26 @@ if prompt := st.chat_input("E.g., Analyze the dataset and plot a bar chart of sa
                         st.markdown(text_response)
                         st.session_state.messages.append({"role": "assistant", "content": text_response})
                     
-                    # Check if any NEW images were generated and display/save them
-                    current_images = set(glob.glob(os.path.join(session_workspace, "*.png")))
-                    new_images = current_images - st.session_state.known_images
-                    for img in new_images:
+                    # Track and display new outputs (PNGs, HTMLs, PDFs)
+                    current_pngs = set(glob.glob(os.path.join(session_workspace, "*.png")))
+                    current_htmls = set(glob.glob(os.path.join(session_workspace, "*.html")))
+                    current_pdfs = set(glob.glob(os.path.join(session_workspace, "*.pdf")))
+                    
+                    for img in (current_pngs - st.session_state.known_outputs):
                         st.image(img, caption=os.path.basename(img))
                         st.session_state.messages.append({"role": "assistant", "image": img})
-                    st.session_state.known_images = current_images
+                        st.session_state.known_outputs.add(img)
+                        
+                    for html in (current_htmls - st.session_state.known_outputs):
+                        with open(html, "r", encoding="utf-8") as f:
+                            components.html(f.read(), height=500, scrolling=True)
+                        st.session_state.messages.append({"role": "assistant", "html": html})
+                        st.session_state.known_outputs.add(html)
+                        
+                    for pdf in (current_pdfs - st.session_state.known_outputs):
+                        st.success(f"📄 Report Generated: {os.path.basename(pdf)}")
+                        st.session_state.messages.append({"role": "assistant", "pdf": pdf})
+                        st.session_state.known_outputs.add(pdf)
                         
                     # Save the conversation automatically
                     save_conversation(session_workspace)

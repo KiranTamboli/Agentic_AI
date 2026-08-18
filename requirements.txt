@@ -4,3 +4,7 @@ pandas
 matplotlib
 seaborn
 python-dotenv
+duckduckgo-search
+PyPDF2
+fpdf2
+plotly
