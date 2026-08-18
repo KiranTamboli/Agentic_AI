@@ -112,83 +112,89 @@ if prompt := st.chat_input("Ask the agent to read PDFs, analyze CSVs, or search 
         session_workspace = st.session_state['session_workspace']
         
         with st.chat_message("assistant"):
-            with st.spinner("Thinking..."):
-                try:
-                    response, chat = get_agent_response(prompt, session_workspace, file_paths, st.session_state.chat_session)
-                    st.session_state.chat_session = chat
-                    
-                    # Process tool calls manually
-                    while response.function_calls:
-                        for tool_call in response.function_calls:
-                            name = tool_call.name
-                            args = dict(tool_call.args)
+            status_placeholder = st.empty()
+            status_placeholder.info("Thinking...")
+            try:
+                response, chat = get_agent_response(prompt, session_workspace, file_paths, st.session_state.chat_session)
+                st.session_state.chat_session = chat
+                
+                # Process tool calls manually
+                while response.function_calls:
+                    for tool_call in response.function_calls:
+                        name = tool_call.name
+                        args = dict(tool_call.args)
+                        
+                        # UI Status Mapping
+                        tool_msg = {
+                            "write_python_script": "Agent is writing a Python script...",
+                            "execute_script": "Agent is executing code...",
+                            "preview_data_file": "Agent is previewing CSV data...",
+                            "search_web": f"Agent is searching the web for: {args.get('query', '')}...",
+                            "read_document": "Agent is reading a document...",
+                            "generate_pdf_report": "Agent is compiling a PDF report..."
+                        }.get(name, f"Agent is calling {name}...")
+                        
+                        # Update the single status box instead of stacking them
+                        status_placeholder.info(tool_msg)
+                        
+                        # Execute the tool dynamically
+                        if name in tool_functions:
+                            result = tool_functions[name](**args)
+                        else:
+                            result = f"Unknown tool {name}"
                             
-                            # UI Status Mapping
-                            tool_msg = {
-                                "write_python_script": "Agent is writing a Python script...",
-                                "execute_script": "Agent is executing code...",
-                                "preview_data_file": "Agent is previewing CSV data...",
-                                "search_web": f"Agent is searching the web for: {args.get('query', '')}...",
-                                "read_document": "Agent is reading a document...",
-                                "generate_pdf_report": "Agent is compiling a PDF report..."
-                            }.get(name, f"Agent is calling {name}...")
+                        # LIVE RENDER: Instantly display any generated charts/reports mid-thought!
+                        current_pngs = set(glob.glob(os.path.join(session_workspace, "*.png")))
+                        current_htmls = set(glob.glob(os.path.join(session_workspace, "*.html")))
+                        current_pdfs = set(glob.glob(os.path.join(session_workspace, "*.pdf")))
+                        
+                        for img in (current_pngs - st.session_state.known_outputs):
+                            st.image(img, caption=os.path.basename(img))
+                            st.session_state.messages.append({"role": "assistant", "image": img})
+                            st.session_state.known_outputs.add(img)
                             
-                            st.info(tool_msg)
+                        for html in (current_htmls - st.session_state.known_outputs):
+                            with open(html, "r", encoding="utf-8") as f:
+                                components.html(f.read(), height=500, scrolling=True)
+                            st.session_state.messages.append({"role": "assistant", "html": html})
+                            st.session_state.known_outputs.add(html)
                             
-                            # Execute the tool dynamically
-                            if name in tool_functions:
-                                result = tool_functions[name](**args)
-                            else:
-                                result = f"Unknown tool {name}"
-                                
-                            # Send tool result back to model with rate-limit handling
-                            import time
-                            for retry in range(3):
-                                try:
-                                    response = chat.send_message(
-                                        types.Part.from_function_response(
-                                            name=name,
-                                            response={"result": result}
-                                        )
+                        for pdf in (current_pdfs - st.session_state.known_outputs):
+                            st.success(f"📄 Report Generated: {os.path.basename(pdf)}")
+                            st.session_state.messages.append({"role": "assistant", "pdf": pdf})
+                            st.session_state.known_outputs.add(pdf)
+                            
+                        # Send tool result back to model with rate-limit handling
+                        import time
+                        for retry in range(3):
+                            try:
+                                response = chat.send_message(
+                                    types.Part.from_function_response(
+                                        name=name,
+                                        response={"result": result}
                                     )
-                                    break
-                                except Exception as e:
-                                    if "429" in str(e) and retry < 2:
-                                        st.warning("Google Free Tier limit (15 requests/min) reached. Pausing for 30 seconds to recover...")
-                                        time.sleep(30)
-                                    else:
-                                        raise e
+                                )
+                                break
+                            except Exception as e:
+                                if "429" in str(e) and retry < 2:
+                                    status_placeholder.warning("Google Free Tier limit reached. Pausing for 30 seconds to recover...")
+                                    time.sleep(30)
+                                    status_placeholder.info(tool_msg) # restore the previous message
+                                else:
+                                    raise e
+                
+                # Remove the status box when fully done
+                status_placeholder.empty()
+                
+                # Final text response
+                text_response = response.text
+                if text_response:
+                    st.markdown(text_response)
+                    st.session_state.messages.append({"role": "assistant", "content": text_response})
                     
-                    # Final text response
-                    text_response = response.text
-                    if text_response:
-                        st.markdown(text_response)
-                        st.session_state.messages.append({"role": "assistant", "content": text_response})
+                # Save the conversation automatically
+                save_conversation(session_workspace)
                     
-                    # Track and display new outputs (PNGs, HTMLs, PDFs)
-                    current_pngs = set(glob.glob(os.path.join(session_workspace, "*.png")))
-                    current_htmls = set(glob.glob(os.path.join(session_workspace, "*.html")))
-                    current_pdfs = set(glob.glob(os.path.join(session_workspace, "*.pdf")))
-                    
-                    for img in (current_pngs - st.session_state.known_outputs):
-                        st.image(img, caption=os.path.basename(img))
-                        st.session_state.messages.append({"role": "assistant", "image": img})
-                        st.session_state.known_outputs.add(img)
-                        
-                    for html in (current_htmls - st.session_state.known_outputs):
-                        with open(html, "r", encoding="utf-8") as f:
-                            components.html(f.read(), height=500, scrolling=True)
-                        st.session_state.messages.append({"role": "assistant", "html": html})
-                        st.session_state.known_outputs.add(html)
-                        
-                    for pdf in (current_pdfs - st.session_state.known_outputs):
-                        st.success(f"📄 Report Generated: {os.path.basename(pdf)}")
-                        st.session_state.messages.append({"role": "assistant", "pdf": pdf})
-                        st.session_state.known_outputs.add(pdf)
-                        
-                    # Save the conversation automatically
-                    save_conversation(session_workspace)
-                        
-                except Exception as e:
-                    st.error(f"Error: {e}")
-                    st.session_state.messages.append({"role": "assistant", "content": f"An error occurred: {e}"})
+            except Exception as e:
+                st.error(f"Error: {e}")
+                st.session_state.messages.append({"role": "assistant", "content": f"An error occurred: {e}"})
