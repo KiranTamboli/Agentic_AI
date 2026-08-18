@@ -18,10 +18,19 @@ def generate_pdf_report(title: str, body_text: str, filepath: str) -> str:
         # Add Body Text
         pdf.set_font("Arial", size=11)
         
-        # Basic text wrap and writing
-        # Handle utf-8 encoding safely for basic FPDF
-        safe_text = body_text.encode('latin-1', 'replace').decode('latin-1')
-        pdf.multi_cell(0, 8, safe_text)
+        # Handle markdown-like paragraphs and headers
+        for paragraph in body_text.split('\n'):
+            if paragraph.strip():
+                if paragraph.startswith('#'):
+                    pdf.set_font("Arial", 'B', 13)
+                    safe_text = paragraph.replace('#', '').strip().encode('latin-1', 'replace').decode('latin-1')
+                    pdf.cell(0, 10, safe_text, ln=1)
+                    pdf.set_font("Arial", size=11)
+                else:
+                    safe_text = paragraph.encode('latin-1', 'replace').decode('latin-1')
+                    pdf.multi_cell(0, 8, safe_text)
+            else:
+                pdf.ln(4)
         
         pdf.output(filepath)
         return f"Report successfully generated and saved to {filepath}."

@@ -24,35 +24,54 @@ with st.sidebar:
     os.makedirs("workspace", exist_ok=True)
     existing_workspaces = [d for d in os.listdir("workspace") if os.path.isdir(os.path.join("workspace", d))]
     
-    selected_workspace = st.selectbox("Resume a session", ["-- Select --"] + existing_workspaces)
-    uploaded_files = st.file_uploader("Or upload new files", type=["csv", "pdf", "txt", "md"], accept_multiple_files=True)
-    
-    active_workspace = None
-    if uploaded_files:
-        # Create a unique folder for this session
-        import time
-        folder_name = f"session_{int(time.time())}"
-        active_workspace = os.path.join("workspace", folder_name)
-        os.makedirs(active_workspace, exist_ok=True)
+    import time
+    if 'default_session_name' not in st.session_state:
+        st.session_state['default_session_name'] = f"session_{int(time.time())}"
         
-        saved_file_paths = []
+    existing_workspaces = sorted([d for d in os.listdir("workspace") if os.path.isdir(os.path.join("workspace", d))], reverse=True)
+    
+    session_option = st.selectbox("Select Workspace Session", ["-- Create New Session --"] + existing_workspaces)
+    
+    if session_option == "-- Create New Session --":
+        session_name = st.text_input("New Session Name", value=st.session_state['default_session_name'])
+        active_workspace = os.path.join("workspace", session_name)
+    else:
+        active_workspace = os.path.join("workspace", session_option)
+        # Clear the default name so it generates a new one next time they click Create New Session
+        if 'default_session_name' in st.session_state:
+            del st.session_state['default_session_name']
+        
+    os.makedirs(active_workspace, exist_ok=True)
+    st.session_state['session_workspace'] = active_workspace
+    
+    uploaded_files = st.file_uploader("Upload files to this session", type=["csv", "pdf", "txt", "md"], accept_multiple_files=True)
+    
+    if uploaded_files:
+        # Auto-rename new timestamp sessions to the name of the first uploaded file
+        if session_option == "-- Create New Session --" and session_name == st.session_state.get('default_session_name') and session_name.startswith("session_"):
+            new_name = uploaded_files[0].name.replace(".", "_") # e.g. report_pdf
+            new_workspace = os.path.join("workspace", new_name)
+            if not os.path.exists(new_workspace):
+                try:
+                    os.rename(active_workspace, new_workspace)
+                    active_workspace = new_workspace
+                    st.session_state['session_workspace'] = active_workspace
+                    st.session_state['default_session_name'] = new_name
+                    st.rerun()
+                except Exception:
+                    pass
+                    
         for uf in uploaded_files:
             file_path = os.path.join(active_workspace, uf.name)
             with open(file_path, "wb") as f:
                 f.write(uf.getbuffer())
-            saved_file_paths.append(file_path)
-            
-        st.success(f"{len(uploaded_files)} files loaded into {active_workspace}")
-        st.session_state['current_files'] = saved_file_paths
-        st.session_state['session_workspace'] = active_workspace
-    elif selected_workspace != "-- Select --":
-        active_workspace = os.path.join("workspace", selected_workspace)
-        st.session_state['session_workspace'] = active_workspace
-        # Grab all known data files in the workspace
-        all_files = []
-        for ext in ["*.csv", "*.pdf", "*.txt", "*.md"]:
-            all_files.extend(glob.glob(os.path.join(active_workspace, ext)))
-        st.session_state['current_files'] = all_files
+        st.success(f"{len(uploaded_files)} files saved into {active_workspace}")
+        
+    # Grab all known data files in the workspace
+    all_files = []
+    for ext in ["*.csv", "*.pdf", "*.txt", "*.md"]:
+        all_files.extend(glob.glob(os.path.join(active_workspace, ext)))
+    st.session_state['current_files'] = all_files
 
 # Initialize chat history and load saved session if workspace changed
 if "messages" not in st.session_state:
@@ -72,6 +91,13 @@ if active_workspace:
                 st.session_state.messages = json.load(f)
         else:
             st.session_state.messages = []
+            
+        # Reset known outputs for the new workspace
+        st.session_state.known_outputs = set()
+        for msg in st.session_state.messages:
+            if "image" in msg: st.session_state.known_outputs.add(msg["image"])
+            if "html" in msg: st.session_state.known_outputs.add(msg["html"])
+            if "pdf" in msg: st.session_state.known_outputs.add(msg["pdf"])
 
 # Function to save conversation to disk
 def save_conversation(workspace_dir):
@@ -79,7 +105,7 @@ def save_conversation(workspace_dir):
     with open(convo_path, "w") as f:
         json.dump(st.session_state.messages, f, indent=2)
 
-# Initialize known outputs from history
+# Initialize known outputs from history (fallback if not loaded above)
 if 'known_outputs' not in st.session_state:
     st.session_state.known_outputs = set()
     for msg in st.session_state.messages:
